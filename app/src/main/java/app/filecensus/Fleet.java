@@ -181,12 +181,54 @@ public final class Fleet {
             Reply cm = request("POST", "/v1/census/commit", new JSONObject().put("upload", upload).put("totals", totals).toString(), false);
             if (cm.code != 200) throw new Exception(errorOf(cm));
             prefs.edit().putLong("lastPush", System.currentTimeMillis()).apply();
+            registerMachine();
             phase = "done";
         } catch (Exception e) {
             error = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             phase = "stopped";
         } finally {
             pushing = false;
+        }
+    }
+
+    // ------------------------------------------------------------------ control loop: how to reach this phone
+
+    public String controlConfig() throws JSONException {
+        return new JSONObject().put("id", prefs.getString("id", "")).put("name", prefs.getString("name", "Phone"))
+                .put("color", prefs.getString("color", "green")).put("tailscale", prefs.getString("tailscale", ""))
+                .put("vncPort", prefs.getInt("vncPort", 5900)).put("sshPort", prefs.getInt("sshPort", 8022))
+                .put("sshUser", prefs.getString("sshUser", "")).put("watch", prefs.getBoolean("watch", false))
+                .put("enabled", enabled()).put("model", Build.MANUFACTURER + " " + Build.MODEL).toString();
+    }
+
+    public void controlSave(String json) throws JSONException {
+        JSONObject o = new JSONObject(json);
+        SharedPreferences.Editor e = prefs.edit();
+        if (o.has("tailscale")) e.putString("tailscale", o.getString("tailscale").trim());
+        if (o.has("vncPort")) e.putInt("vncPort", Math.max(0, Math.min(65535, o.optInt("vncPort", 5900))));
+        if (o.has("sshPort")) e.putInt("sshPort", Math.max(0, Math.min(65535, o.optInt("sshPort", 8022))));
+        if (o.has("sshUser")) e.putString("sshUser", o.getString("sshUser").trim());
+        e.apply();
+    }
+
+    public void setWatch(boolean on) { prefs.edit().putBoolean("watch", on).apply(); }
+    public boolean watch() { return prefs.getBoolean("watch", false); }
+    public String id() { return prefs.getString("id", ""); }
+    public String name() { return prefs.getString("name", "Phone"); }
+
+    /** Tells the fleet server how to reach this phone, so every Claude session sees it in the manifest. */
+    public Reply registerMachine() {
+        try {
+            JSONArray can = new JSONArray().put("FileCensus file inventory and safe delete").put("Termux shell over SSH")
+                    .put("screen over VNC").put("Claude app");
+            JSONObject m = new JSONObject().put("id", prefs.getString("id", "")).put("name", prefs.getString("name", "Phone"))
+                    .put("color", prefs.getString("color", "green")).put("role", "phone").put("os", "Android " + Build.VERSION.RELEASE)
+                    .put("model", Build.MANUFACTURER + " " + Build.MODEL).put("tailscale", prefs.getString("tailscale", ""))
+                    .put("vncPort", prefs.getInt("vncPort", 5900)).put("sshPort", prefs.getInt("sshPort", 8022))
+                    .put("sshUser", prefs.getString("sshUser", "")).put("can", can);
+            return request("POST", "/v1/machines", m.toString(), false);
+        } catch (JSONException e) {
+            Reply r = new Reply(); r.body = "{\"error\":\"bad settings\"}"; return r;
         }
     }
 

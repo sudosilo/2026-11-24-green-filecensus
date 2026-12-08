@@ -39,6 +39,7 @@ public class MainActivity extends Activity {
 
     static final String ORIGIN = "https://filecensus.local/";
     private WebView web;
+    private volatile String pendingView = "";
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -70,7 +71,35 @@ public class MainActivity extends Activity {
             }
         });
         setContentView(web);
+        takeIntent(getIntent());
+        if (Fleet.get(this).watch()) { try { Watch.start(this); } catch (Exception ignored) { } }
         if (saved != null) web.restoreState(saved); else web.loadUrl(ORIGIN + "ui.html");
+    }
+
+    private void takeIntent(Intent i) {
+        if (i != null && i.getStringExtra("view") != null) pendingView = i.getStringExtra("view");
+    }
+
+    @Override
+    protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        takeIntent(i);
+        if (web != null && !pendingView.isEmpty()) {
+            String v = pendingView;
+            pendingView = "";
+            web.evaluateJavascript("window.fcGo && fcGo(" + JSONObject.quote(v) + ")", null);
+        }
+    }
+
+    /** Opens a VNC screen in whatever VNC viewer app is installed. */
+    void openVnc(String host, int port) {
+        Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse("vnc://" + host + (port > 0 ? ":" + port : "")));
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(i);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "No VNC viewer app is installed that opens vnc links", Toast.LENGTH_LONG).show();
+        }
     }
 
     @Override
@@ -327,6 +356,39 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> web.evaluateJavascript("window.fcNet && fcNet(" + id + "," + r.code + "," + JSONObject.quote(r.body) + ")", null));
             }).start();
         }
+        /** Same as fleetRequest, with a JSON body. */
+        @JavascriptInterface public void fleetSend(String method, String path, String body, int id) {
+            new Thread(() -> {
+                Fleet.Reply r = Fleet.get(MainActivity.this).request(method, path, body, false);
+                runOnUiThread(() -> web.evaluateJavascript("window.fcNet && fcNet(" + id + "," + r.code + "," + JSONObject.quote(r.body) + ")", null));
+            }).start();
+        }
+        @JavascriptInterface public String controlConfig() {
+            try {
+                JSONObject o = new JSONObject(Fleet.get(MainActivity.this).controlConfig());
+                o.put("notify", Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED);
+                return o.toString();
+            } catch (Exception e) { return "{}"; }
+        }
+        @JavascriptInterface public void controlSave(String json, int id) {
+            try { Fleet.get(MainActivity.this).controlSave(json); } catch (Exception ignored) { }
+            new Thread(() -> {
+                Fleet.Reply r = Fleet.get(MainActivity.this).registerMachine();
+                runOnUiThread(() -> web.evaluateJavascript("window.fcNet && fcNet(" + id + "," + r.code + "," + JSONObject.quote(r.body) + ")", null));
+            }).start();
+        }
+        @JavascriptInterface public void watchSet(boolean on) {
+            Fleet.get(MainActivity.this).setWatch(on);
+            runOnUiThread(() -> {
+                if (on) {
+                    if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+                        requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 8);
+                    try { Watch.start(MainActivity.this); } catch (Exception e) { Toast.makeText(MainActivity.this, "Android would not start the watch: " + e.getMessage(), Toast.LENGTH_LONG).show(); }
+                } else Watch.stop(MainActivity.this);
+            });
+        }
+        @JavascriptInterface public void openVnc(String host, int port) { runOnUiThread(() -> MainActivity.this.openVnc(host, port)); }
+        @JavascriptInterface public String takeView() { String v = pendingView; pendingView = ""; return v; }
         @JavascriptInterface public void open(String path) { runOnUiThread(() -> openFile(path)); }
         @JavascriptInterface public String version() {
             try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception e) { return "?"; }

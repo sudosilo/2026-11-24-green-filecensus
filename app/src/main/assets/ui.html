@@ -132,6 +132,17 @@ table.list tr.kept td { color: #808080; text-decoration: line-through; }
 .monitor .scr.vfull { position: fixed; inset: 0; padding-top: 0; z-index: 60; border: 0; }
 .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
 .note { font-size: 11px; color: #404040; }
+/* BLUE PHONE EDIT: control loop cards */
+.cp { border: 2px solid #000080; margin: 0 0 10px; background: #f4f8ff; }
+.cp h4 { margin: 0; padding: 4px 8px; background: linear-gradient(90deg, #000080, #1084d0); color: #fff; font-size: 12px; }
+.cp .body { padding: 6px 8px; }
+.cp .steps { white-space: pre-wrap; background: #ffffcc; border: 1px solid #a0a000; padding: 6px 8px; margin: 4px 0 6px; font-size: 13px; }
+.cp .shot { height: 220px; border: 1px solid #808080; background: #e0e0e0; display: flex; align-items: center; justify-content: center; overflow: hidden; margin: 4px 0 6px; }
+.cp .shot img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.cp .acts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.cp input[type=text] { width: 100%; box-sizing: border-box; margin: 0 0 6px; }
+.cp.done { background: #f0fff0; border-color: #008000; }
+.cp.cannot { background: #fff0f0; border-color: #d00000; }
 </style>
 </head>
 <body>
@@ -158,7 +169,7 @@ table.list tr.kept td { color: #808080; text-decoration: line-through; }
 const FCB = window.FC;
 const TABS = [
   ["catalog", "Catalog"], ["date", "By Date"], ["type", "By Type"], ["timeline", "Timeline"],
-  ["ai", "AI and Provenance"], ["shots", "Screenshots"], ["dupes", "Duplicates"], ["viz", "Visualize"], ["tags", "Tags"], ["trash", "Trash"], ["fleet", "Fleet"], ["stats", "Statistics"]
+  ["ai", "AI and Provenance"], ["shots", "Screenshots"], ["dupes", "Duplicates"], ["viz", "Visualize"], ["tags", "Tags"], ["trash", "Trash"], ["fleet", "Fleet"], ["control", "Control"], ["stats", "Statistics"]
 ];
 const KINDS = { image: "Images", video: "Videos", audio: "Audio", document: "Documents", text: "Text", code: "Code and data files", archive: "Archives", apk: "Android apps", data: "Databases, fonts and other data", other: "Other files" };
 const COLORS = ["orange", "blue", "red", "green", "purple", "yellow", "navy", "teal", "pink", "gray"];
@@ -237,7 +248,7 @@ function drawTabs() {
 }
 function drawTools() {
   const el = document.getElementById("tools");
-  if (["tags", "stats", "timeline", "dupes", "viz", "trash", "fleet"].includes(S.view) && !S.f.from) { el.classList.add("hide"); return; }
+  if (["tags", "stats", "timeline", "dupes", "viz", "trash", "fleet", "control"].includes(S.view) && !S.f.from) { el.classList.add("hide"); return; }
   el.classList.remove("hide");
   const kindOpts = `<option value="">All types</option>` + Object.keys(KINDS).map(k => `<option value="${k}" ${S.f.kind === k ? "selected" : ""}>${KINDS[k]}</option>`).join("");
   const tagOpts = `<option value="0">Any tag</option><option value="-1" ${S.f.untagged ? "selected" : ""}>Untagged</option>` + tagList.map(t => `<option value="${t.id}" ${+S.f.tag === t.id ? "selected" : ""}>${esc(t.name)}</option>`).join("");
@@ -1359,6 +1370,7 @@ window.fcNet = function (id, code, body) {
 };
 function fleetGet(path, cb) { const id = ++netSeq; netWait[id] = cb; call("fleetRequest", "GET", path, id); }
 function fleetDel(path, cb) { const id = ++netSeq; netWait[id] = cb; call("fleetRequest", "DELETE", path, id); }
+function fleetPost(path, body, cb) { const id = ++netSeq; netWait[id] = cb; call("fleetSend", "POST", path, JSON.stringify(body), id); }
 let fleetState = { setup: false, q: "", kind: "", device: "", devices: [] };
 function phoneChip(name, color) { return `<span class="chip" style="background:${PHONE_COLORS[color] || "#808080"}">${esc(name)}</span>`; }
 
@@ -1537,6 +1549,111 @@ function closeDetail() {
 }
 
 // ------------------------------------------------------------------ render
+
+// ------------------------------------------------------------------ control: checkpoints a Claude session needs a person for
+// BLUE PHONE EDIT
+let ctl = { timer: null, machines: {}, shots: {}, busy: {} };
+window.fcGo = function (v) { go(v); };
+function ago(t) { const s = Math.max(0, Math.round((Date.now() - t) / 1000)); return s < 60 ? "just now" : s < 3600 ? Math.round(s / 60) + " min ago" : s < 86400 ? Math.round(s / 3600) + " h ago" : dstr(t); }
+function machineLabel(id) { const m = ctl.machines[id]; return m ? phoneChip(m.name || id, m.color || (m.role === "laptop" ? "blue" : "gray")) : (id ? phoneChip(id, "gray") : ""); }
+function vncBtn(id) {
+  const m = ctl.machines[id];
+  if (!m || !m.tailscale) return "";
+  return `<a class="btn go" onclick="call('openVnc','${esc(m.tailscale)}',${+m.vncPort || 5900})">Open ${esc(m.name || "the")} screen</a>`;
+}
+function controlView() {
+  const cfg = J("controlConfig") || {};
+  const main = document.getElementById("main");
+  let h = `<h1 class="pg">Control</h1><div class="crumb">When a Claude session reaches a step only you may do, like accepting terms, a human check, a password or a payment, it posts a checkpoint here. Open the screen, do the step, then tap Done so the session carries on.</div>`;
+  if (!cfg.enabled) {
+    main.innerHTML = h + `<div class="order">Control uses the fleet server. Join this phone to the fleet first.</div><div class="row"><a class="btn go" onclick="go('fleet')">Set up the fleet</a></div>`;
+    return;
+  }
+  h += `<div class="box"><h3>Checkpoint watch</h3><div class="in"><div class="row">` +
+    `<a class="btn ${cfg.watch ? "down" : ""}" onclick="call('watchSet',true);setTimeout(controlView,600)">On</a>` +
+    `<a class="btn ${cfg.watch ? "" : "down"}" onclick="call('watchSet',false);setTimeout(controlView,600)">Off</a>` +
+    `<span class="note">${cfg.watch ? (cfg.notify ? "This phone buzzes for every new checkpoint." : "Notifications are blocked for FileCensus. Tap On again to allow them.") : "Turn on so this phone buzzes for every new checkpoint."}</span></div></div></div>`;
+  h += `<h2 class="sec"><span>Waiting on you</span></h2><div id="cp_open"><p class="pending">Asking the server...</p></div>`;
+  h += `<h2 class="sec"><span>Machines in the loop</span></h2><div id="cp_mach"><p class="pending">Asking the server...</p></div>`;
+  h += `<div class="box"><h3>How to reach this phone</h3><div class="in">` +
+    `<div class="row"><label style="width:110px">Tailscale name</label><input type="text" id="ct_ts" style="width:180px" value="${esc(cfg.tailscale || "")}" placeholder="phone name in Tailscale"></div>` +
+    `<div class="row"><label style="width:110px">VNC port</label><input type="text" id="ct_vnc" style="width:80px" value="${esc(cfg.vncPort || 5900)}"></div>` +
+    `<div class="row"><label style="width:110px">Termux SSH port</label><input type="text" id="ct_ssh" style="width:80px" value="${esc(cfg.sshPort || 8022)}"></div>` +
+    `<div class="row"><label style="width:110px">Termux user</label><input type="text" id="ct_user" style="width:180px" value="${esc(cfg.sshUser || "")}"></div>` +
+    `<div class="row"><a class="btn go" onclick="controlSave()">Save</a><span class="note" id="ct_msg"></span></div></div></div>`;
+  h += `<h2 class="sec"><span>Answered</span></h2><div id="cp_done"><p class="pending">Asking the server...</p></div>`;
+  main.innerHTML = h;
+  controlLoad();
+  clearInterval(ctl.timer);
+  ctl.timer = setInterval(() => { if (S.view !== "control") { clearInterval(ctl.timer); return; } if (!document.activeElement || document.activeElement.tagName !== "INPUT") controlLoad(); }, 8000);
+}
+function controlSave() {
+  const msg = document.getElementById("ct_msg");
+  msg.textContent = "Saving...";
+  const body = { tailscale: document.getElementById("ct_ts").value, vncPort: +document.getElementById("ct_vnc").value || 5900,
+    sshPort: +document.getElementById("ct_ssh").value || 8022, sshUser: document.getElementById("ct_user").value };
+  const id = ++netSeq;
+  netWait[id] = (code, j) => { msg.textContent = code === 200 ? "Saved. Every Claude session now sees how to reach this phone." : (j.error || "Server answered " + code); controlLoad(); };
+  call("controlSave", JSON.stringify(body), id);
+}
+function controlLoad() {
+  fleetGet("/v1/machines", (code, j) => {
+    const box = document.getElementById("cp_mach");
+    if (!box) return;
+    if (code === 404) { box.innerHTML = `<p class="note" style="color:#d00000">The fleet server needs its latest update for Control.</p>`; return; }
+    if (code !== 200) { box.innerHTML = `<p class="note" style="color:#d00000">${esc(j.error || "Server answered " + code)}</p>`; return; }
+    ctl.machines = {};
+    (j.machines || []).forEach(m => ctl.machines[m.id] = m);
+    const list = (j.machines || []).sort((a, b) => (a.role === "laptop" ? -1 : 1) - (b.role === "laptop" ? -1 : 1));
+    box.innerHTML = list.length ? `<table class="list">` + list.map(m =>
+      `<tr><td>${machineLabel(m.id)} <span class="note">${esc(m.role || "")} ${esc(m.model || "")}</span><div class="note">${m.tailscale ? esc(m.tailscale) + " | VNC " + esc(m.vncPort || 5900) + (m.role === "phone" ? " | SSH " + esc(m.sshPort || 8022) : "") : "No Tailscale name yet"} | seen ${esc(ago(m.seenAt || 0))}</div></td><td class="r">${vncBtn(m.id)}</td></tr>`).join("") + `</table>`
+      : `<p class="pending">No machine has joined yet. Save this phone's details below.</p>`;
+    controlCheckpoints();
+  });
+}
+function controlCheckpoints() {
+  fleetGet("/v1/checkpoints?state=all", (code, j) => {
+    const open = document.getElementById("cp_open"), done = document.getElementById("cp_done");
+    if (!open || code !== 200) return;
+    const all = j.checkpoints || [];
+    const waiting = all.filter(c => c.state === "open"), answered = all.filter(c => c.state !== "open").slice(0, 20);
+    const keep = {};
+    document.querySelectorAll("#cp_open input[data-cp]").forEach(i => keep[i.getAttribute("data-cp")] = i.value);
+    open.innerHTML = waiting.length ? waiting.map(c => cpCard(c, true)).join("") : `<p class="pending">Nothing is waiting on you.</p>`;
+    Object.keys(keep).forEach(k => { const i = document.querySelector(`#cp_open input[data-cp="${k}"]`); if (i) i.value = keep[k]; });
+    done.innerHTML = answered.length ? answered.map(c => cpCard(c, false)).join("") : `<p class="pending">No answered checkpoints yet.</p>`;
+    waiting.forEach(c => { if (c.hasShot) cpShot(c.id); });
+  });
+}
+function cpCard(c, live) {
+  const who = c.from ? ` from ${esc(c.from)}` : "";
+  if (!live) return `<div class="cp ${esc(c.state)}"><h4>${c.state === "done" ? "Done" : "Could not do"}: ${esc(c.title)}</h4><div class="body"><div class="note">${machineLabel(c.machine)} asked ${esc(ago(c.createdAt))}${who}, answered ${esc(ago(c.answeredAt))}${c.note ? " | " + esc(c.note) : ""}</div></div></div>`;
+  return `<div class="cp" id="cpc_${esc(c.id)}"><h4>${esc(c.title)}</h4><div class="body">` +
+    `<div class="note">${machineLabel(c.machine)} asked ${esc(ago(c.createdAt))}${who}</div>` +
+    (c.why ? `<div class="note">${esc(c.why)}</div>` : "") +
+    `<div class="steps">${esc(c.steps || "Open the screen and do the step the session is waiting on.")}</div>` +
+    (c.hasShot ? `<div class="shot" id="cps_${esc(c.id)}">${ctl.shots[c.id] ? `<img src="${ctl.shots[c.id]}">` : `<span class="pending">Loading the screenshot...</span>`}</div>` : "") +
+    `<input type="text" data-cp="${esc(c.id)}" placeholder="Anything to tell the session (optional)">` +
+    `<div class="acts">${vncBtn(c.machine)}<a class="btn go" onclick="cpAnswer('${esc(c.id)}','done')">Done</a><a class="btn" onclick="cpAnswer('${esc(c.id)}','cannot')">Can't do it</a></div>` +
+    `</div></div>`;
+}
+function cpShot(id) {
+  if (ctl.shots[id]) return;
+  fleetGet("/v1/checkpoints/" + id + "/shot", (code, j) => {
+    if (code !== 200 || !j.shot) return;
+    ctl.shots[id] = j.shot;
+    const el = document.getElementById("cps_" + id);
+    if (el) el.innerHTML = `<img src="${j.shot}">`;
+  });
+}
+function cpAnswer(id, state) {
+  if (ctl.busy[id]) return;
+  ctl.busy[id] = 1;
+  const inp = document.querySelector(`#cp_open input[data-cp="${id}"]`);
+  const cfg = J("controlConfig") || {};
+  fleetPost("/v1/checkpoints/" + id + "/answer", { state, note: inp ? inp.value : "", by: cfg.name || "" }, () => { delete ctl.busy[id]; controlCheckpoints(); });
+}
+
 function render(soft) {
   if (!soft) { review = null; document.body.classList.remove("reviewing"); }
   if (review) return;
@@ -1546,6 +1663,7 @@ function render(soft) {
   drawTools();
   const acc = drawScan();
   drawCounter();
+  if (S.view === "control") { controlView(); return; }
   if (!acc.files) {
     document.getElementById("main").innerHTML = `<h1 class="pg">Welcome</h1><p>FileCensus walks every folder on this phone, records each file's date, type, size and a one-line hint about what is inside, then reads the deeper metadata: photo GPS, camera model, video length and resolution, screenshot details, and AI provenance from C2PA credentials and PNG generation text.</p>` +
       `<div class="order"><b>FileCensus needs permission to read your files.</b><p style="margin:4px 0 6px">Android will open its "All files access" switch for this app. Turn it on, then come back here, and the first census starts on its own.</p><a class="btn go" onclick="FCB.askAccess()">Grant file access</a></div>`;
@@ -1571,6 +1689,8 @@ function render(soft) {
   const v = call("version");
   if (v) document.getElementById("ver").textContent = "v" + v + ". ";
   refreshTags();
+  const want = call("takeView");
+  if (want) S.view = want;
   render();
   const st = J("status") || {};
   const acc = J("access") || {};
